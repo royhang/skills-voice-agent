@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Skills-Voice-Agent · 渐进式技能语音助手</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
+    .layout { max-width: 1020px; margin: 0 auto; display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+    .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+    input { flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; }
+    button { padding: 9px 14px; border: none; border-radius: 8px; background: #38bdf8; color: #0f172a; font-weight: 700; cursor: pointer; }
+    button.mic { background: #f43f5e; color: #fff; }
+    button.sec { background: #334155; color: #e2e8f0; font-size: 12px; font-weight: 500; }
+    .chat-box { min-height: 260px; max-height: 360px; overflow-y: auto; background: #0b1220; border-radius: 8px; padding: 12px; font-size: 13.5px; white-space: pre-wrap; }
+    .skill-item { font-size: 12.5px; padding: 8px; background: #0f172a; border-radius: 6px; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <div>
+    <div class="card">
+      <h2 style="margin-bottom:6px;">Skills-Voice-Agent · 语音交互 &amp; SKILL.md 渐进加载</h2>
+      <div id="savings" style="font-size:12.5px;color:#38bdf8;">加载 Skill Token 节省统计中...</div>
+      <div class="row">
+        <input id="msgInput" value="抽查一道 MCP 面试题" />
+        <button class="mic" onclick="startVoice()">🎙️ 语音输入</button>
+        <button onclick="sendChat()">发送</button>
+        <label style="font-size:12px;display:flex;align-items:center;gap:4px;">
+          <input type="checkbox" id="ttsToggle" checked style="width:auto;" /> 语音播报
+        </label>
+      </div>
+      <div class="row">
+        <button class="sec" onclick="quick('帮我算一下 4 个番茄钟加休息一共多少分钟 (25 + 5) * 4')">🍅 番茄计算</button>
+        <button class="sec" onclick="quick('帮我加个待办：手写 ReAct 循环并补单测')">✅ 添加待办</button>
+        <button class="sec" onclick="quick('抽查一道 RAG 面试题')">🧠 面试抽查</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin-bottom:8px;font-size:14px;">实时 ReAct 执行轨迹 (SSE)</h3>
+      <div id="chatLog" class="chat-box">等待对话...</div>
+    </div>
+  </div>
+  <div>
+    <div class="card">
+      <h3 style="margin-bottom:8px;font-size:14px;">Skills 目录 (仅加载 Metadata)</h3>
+      <div id="skillsBox"></div>
+    </div>
+    <div class="card">
+      <h3 style="margin-bottom:8px;font-size:14px;">SQLite 待办事项</h3>
+      <div id="todosBox" style="font-size:12.5px;white-space:pre-wrap;">暂无</div>
+    </div>
+  </div>
+</div>
+<script>
+function quick(t) { document.getElementById('msgInput').value = t; sendChat(); }
+
+async function loadMeta() {
+  const s = await (await fetch('/api/v1/skills')).json();
+  document.getElementById('savings').textContent =
+    `Progressive Disclosure: 初始系统提示仅 ${s.token_savings.catalog_tokens} tokens（对比全量加载 ${s.token_savings.eager_tokens} tokens，节省 ${s.token_savings.saved_percent}%）`;
+  document.getElementById('skillsBox').innerHTML = s.skills.map(x => `<div class="skill-item"><strong>${x.name}</strong><br>${x.description}</div>`).join('');
+  const td = await (await fetch('/api/v1/todos')).json();
+  document.getElementById('todosBox').textContent = td.todos.length ? td.todos.map(i => `${i.done?'[x]':'[ ]'} #${i.id} ${i.title}`).join('\n') : '暂无待办';
+}
+
+function startVoice() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { alert('当前浏览器不支持 Web Speech API，请直接使用文字输入。'); return; }
+  const rec = new SR();
+  rec.lang = 'zh-CN';
+  rec.onresult = (e) => { document.getElementById('msgInput').value = e.results[0][0].transcript; sendChat(); };
+  rec.start();
+}
+
+async function sendChat() {
+  const message = document.getElementById('msgInput').value.trim();
+  if (!message) return;
+  const log = document.getElementById('chatLog');
+  log.textContent = `User: ${message}\n\n`;
+  const resp = await fetch('/api/v1/chat/stream', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ message })
+  });
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const parts = buf.split('\n\n');
+    buf = parts.pop() || '';
+    for (const b of parts) {
+      const line = b.split('\n').find(l => l.startsWith('data: '));
+      if (!line) continue;
+      const ev = JSON.parse(line.slice(6));
+      if (ev.event_type === 'final') {
+        log.textContent += `\nAssistant:\n${ev.data.reply}\n`;
+        if (document.getElementById('ttsToggle').checked && 'speechSynthesis' in window) {
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(ev.data.reply.slice(0, 180)));
+        }
+        loadMeta();
+      } else {
+        log.textContent += `[${ev.event_type}] ${JSON.stringify(ev.data)}\n`;
+      }
+    }
+  }
+}
+loadMeta();
+</script>
+</body>
+</html>
